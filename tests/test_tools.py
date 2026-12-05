@@ -20,6 +20,7 @@ from hotkernel.server import (
     _last_json_line,
     _ncu_report,
     _short_kernel_name,
+    disasm,
     record,
     top_kernels,
 )
@@ -128,6 +129,35 @@ def test_nsys_real_csv_if_present() -> None:
     assert top["short_name"] == "elementwise_kernel"
     assert out["n_kernels_total"] >= len(out["kernels"])
     assert 0 < top["time_pct"] <= 100
+
+
+def test_disasm_triton_cache_prefers_exact_name_and_lists_the_rest(tmp_path, monkeypatch) -> None:
+    import os
+
+    def put(sub: str, name: str, text: str, mtime: int) -> Path:
+        d = tmp_path / sub
+        d.mkdir()
+        f = d / f"{name}.ptx"
+        f.write_text(text)
+        os.utime(f, (mtime, mtime))
+        return f
+
+    old = put("a", "foo", "// foo, first specialization", 1_000)
+    new = put("b", "foo", "// foo, second specialization", 2_000)
+    put("c", "foo_rows", "// a candidate, compiled last", 3_000)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+
+    r = disasm("triton-cache", level="ptx", kernel="foo")
+    assert r["path"] == str(new) and r["match"] == "exact"
+    assert "second specialization" in r["text"]
+    assert [m["path"] for m in r["other_matches"]] == [str(old)]
+
+    r = disasm("triton-cache", level="ptx", kernel="foo_r")
+    assert r["path"].endswith("foo_rows.ptx") and r["match"] == "substring"
+    assert "other_matches" not in r
+
+    r = disasm(str(old), level="ptx")
+    assert "match" not in r and "first specialization" in r["text"]
 
 
 def test_short_kernel_name() -> None:

@@ -668,8 +668,11 @@ def top_kernels(summary_csv: str, n: int = 10, tool: str = "nsys") -> dict:
 @mcp.tool()
 def disasm(target: str, level: str = "sass", kernel: str = "", max_lines: int = 1500) -> dict:
     """Disassemble a kernel. target is a .cubin/.ptx/.so/.exe path, or 'triton-cache' to search
-    ~/.triton/cache (and TRITON_CACHE_DIR) for the most recent kernel whose name contains
-    `kernel`. level: 'sass' (via cuobjdump -sass) or 'ptx' (cuobjdump -ptx / the .ptx file).
+    ~/.triton/cache (and TRITON_CACHE_DIR) for the most recent kernel named `kernel` (a file
+    whose name is exactly `kernel` wins over longer names that contain it; `match` says which
+    it was). When several files match, e.g. specializations of one kernel, the newest is
+    returned and the rest are listed newest first in `other_matches`: pass one of those paths
+    as `target` to read it instead. level: 'sass' (via cuobjdump -sass) or 'ptx' (cuobjdump -ptx / the .ptx file).
     A real kernel is 500-3000 SASS lines; max_lines<=0 returns all of them."""
     if target == "triton-cache":
         roots = [Path(os.environ.get("TRITON_CACHE_DIR", Path.home() / ".triton" / "cache"))]
@@ -681,8 +684,20 @@ def disasm(target: str, level: str = "sass", kernel: str = "", max_lines: int = 
         if not cands:
             return {"error": f"no cached Triton {level} found for kernel '{kernel}'",
                     "searched": [str(r) for r in roots]}
-        path = max(cands, key=lambda p: p.stat().st_mtime)
+        exact = [p for p in cands if p.stem == kernel]
+        match = "exact" if exact else "substring"
+        ranked = sorted(exact or cands, key=lambda p: p.stat().st_mtime, reverse=True)
+        path = ranked[0]
+        picked = {"match": match}
+        if len(ranked) > 1:
+            picked["other_matches"] = [
+                {"path": str(p),
+                 "mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(p.stat().st_mtime))}
+                for p in ranked[1:]]
+            picked["match_note"] = (f"{len(ranked)} cached files match '{kernel}'; this is the "
+                                    "newest. Pass a path from other_matches as target for another.")
     else:
+        picked = {}
         path = Path(_local_path(target) or target)
         if not path.exists():
             return {"error": f"no such file: {target}"}
@@ -703,6 +718,7 @@ def disasm(target: str, level: str = "sass", kernel: str = "", max_lines: int = 
     return {"path": str(path), "level": level, "n_lines": len(lines),
             "text": "\n".join(lines[:keep]),
             "truncated": len(lines) > keep,
+            **picked,
             **({"note": f"showing {keep} of {len(lines)} lines; pass max_lines=0 for all"}
                if len(lines) > keep else {})}
 

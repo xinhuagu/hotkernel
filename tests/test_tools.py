@@ -16,6 +16,7 @@ import pytest
 
 from hotkernel import gpus
 from hotkernel.server import (
+    _bound_hint,
     _decide,
     _last_json_line,
     _ncu_report,
@@ -82,6 +83,25 @@ def test_ncu_details_parse(tmp_path: Path) -> None:
     assert second["bound_hint"].startswith("latency")
 
 
+def test_bound_hint_counts_the_caches_as_memory() -> None:
+    # the kernel of issue #3: L2 at 80%, DRAM at 25%, SM at 34%
+    m = {"dram_throughput_pct": 25.11, "l2_throughput_pct": 80.01, "l1_throughput_pct": 39.23,
+         "sm_throughput_pct": 34.12}
+    assert _bound_hint(m) == "memory (L2 80%)"
+    assert _bound_hint({"dram_throughput_pct": 86.8, "l2_throughput_pct": 39.9,
+                        "sm_throughput_pct": 6.2}) == "memory"
+    assert _bound_hint({"dram_throughput_pct": 80.0, "l2_throughput_pct": 80.0,
+                        "sm_throughput_pct": 10.0}) == "memory"
+    assert _bound_hint({"dram_throughput_pct": 20.0, "l1_throughput_pct": 70.0,
+                        "sm_throughput_pct": 10.0}) == "memory (L1 70%)"
+    assert _bound_hint({"dram_throughput_pct": 30.0, "l2_throughput_pct": 40.0,
+                        "sm_throughput_pct": 75.0}) == "compute"
+    assert _bound_hint({"dram_throughput_pct": 12.0, "l2_throughput_pct": 30.0,
+                        "sm_throughput_pct": 9.0}).startswith("latency")
+    assert _bound_hint({"dram_throughput_pct": 90.0}) is None
+    assert _bound_hint({"sm_throughput_pct": 90.0}) is None
+
+
 def test_ncu_details_missing_header(tmp_path: Path) -> None:
     p = tmp_path / "junk.csv"
     p.write_text("nothing,here\n1,2\n")
@@ -112,7 +132,7 @@ def test_ncu_real_report_if_present() -> None:
                 "registers_per_thread", "theoretical_occupancy_pct"):
         assert key in m, key
     assert 0 <= m["dram_throughput_pct"] <= 100 and 0 <= m["achieved_occupancy_pct"] <= 100
-    assert top["bound_hint"] in ("memory", "compute") or top["bound_hint"].startswith("latency")
+    assert top["bound_hint"] == "compute" or top["bound_hint"].startswith(("memory", "latency"))
     assert len(top["name"]) <= 160
 
 

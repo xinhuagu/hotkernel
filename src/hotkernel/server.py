@@ -591,6 +591,26 @@ _DURATION_TO_US = {"nsecond": 1e-3, "ns": 1e-3, "usecond": 1.0, "us": 1.0,
                    "msecond": 1e3, "ms": 1e3, "second": 1e6, "s": 1e6}
 
 
+def _bound_hint(m: dict) -> str | None:
+    """'memory', 'compute' or 'latency (...)' from ncu's throughput percentages. The memory side
+    is the busiest of DRAM, L2 and L1: a kernel at 80% of L2 throughput is memory-bound even
+    when DRAM is at 25%. A cache as the limiter is named, 'memory (L2 80%)'; DRAM stays the
+    plain 'memory'. None when the SM figure or every memory figure is missing."""
+    sm = m.get("sm_throughput_pct")
+    units = [(m[key], label) for key, label in (("dram_throughput_pct", "DRAM"),
+                                                ("l2_throughput_pct", "L2"),
+                                                ("l1_throughput_pct", "L1"))
+             if m.get(key) is not None]
+    if sm is None or not units:
+        return None
+    mem, unit = max(units, key=lambda u: u[0])  # the first of equals wins: DRAM, then L2
+    if max(mem, sm) < 60:
+        return "latency (neither memory nor SM above 60% of peak)"
+    if sm > mem:
+        return "compute"
+    return "memory" if unit == "DRAM" else f"memory ({unit} {mem:.0f}%)"
+
+
 def _top_kernels_ncu(p: Path, n: int) -> dict:
     """Parse the long-format CSV that `ncu --import <rep> --csv --page details` prints: one row
     per (kernel launch, metric) with columns ID, Kernel Name, Block Size, Grid Size, Section Name,
@@ -637,16 +657,20 @@ def _top_kernels_ncu(p: Path, n: int) -> dict:
     out = sorted(launches.values(), key=lambda k: -(k.get("duration_us") or 0.0))[:n]
     for k in out:
         m = k["metrics"]
-        dram, sm = m.get("dram_throughput_pct"), m.get("sm_throughput_pct")
-        if dram is not None and sm is not None:
-            k["bound_hint"] = ("memory" if dram >= sm else "compute") if max(dram, sm) >= 60 \
-                else "latency (neither DRAM nor SM above 60% of peak)"
+        hint = _bound_hint(m)
+        if hint:
+            k["bound_hint"] = hint
     return {"tool": "ncu", "source": str(p), "n_launches": len(launches), "kernels": out,
             "hints_note": "`hints` are ncu's own rules with its estimated speedups; the estimates "
                           "assume the named limiter is the only one and run high for "
                           "memory-bound kernels (a 'partial last wave' rule can claim 30% on a "
                           "kernel already at 85% of DRAM bandwidth). Treat them as leads, verify() "
-                          "decides."}
+                          "decides. `bound_hint` names the busiest unit under ncu's replay: a "
+                          "cache-bound hint such as 'memory (L2 80%)' says the kernel is "
+                          "memory-limited, not that it is latency-limited. ncu's cache control "
+                          "flushes the caches before each replay pass by default, so a streaming "
+                          "kernel's writes can stay in L2 and DRAM % can under-report: check the "
+                          "steady state with verify() before rewriting for the cache."}
 
 
 @mcp.tool()
@@ -654,7 +678,8 @@ def top_kernels(summary_csv: str, n: int = 10, tool: str = "nsys") -> dict:
     """Read a saved profile CSV (from profile()) and return the n heaviest kernels.
     tool='nsys': cuda_gpu_kern_sum CSV -> share of GPU time, calls, avg/med/min/max/std ns.
     tool='ncu': details CSV -> per-launch duration, achieved occupancy, DRAM / SM throughput %,
-    registers per thread, and a memory/compute/latency hint."""
+    registers per thread, and a memory/compute/latency hint (the memory side is the busiest of
+    DRAM, L2 and L1; a cache as the limiter is named, e.g. 'memory (L2 80%)')."""
     p = Path(_local_path(summary_csv) or summary_csv)
     if not p.exists():
         return {"error": f"no such file: {summary_csv}"}

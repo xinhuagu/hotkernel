@@ -15,7 +15,14 @@ from pathlib import Path
 import pytest
 
 from hotkernel import gpus
-from hotkernel.server import _decide, _last_json_line, _short_kernel_name, record, top_kernels
+from hotkernel.server import (
+    _decide,
+    _last_json_line,
+    _ncu_report,
+    _short_kernel_name,
+    record,
+    top_kernels,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -78,6 +85,15 @@ def test_ncu_details_missing_header(tmp_path: Path) -> None:
     p = tmp_path / "junk.csv"
     p.write_text("nothing,here\n1,2\n")
     assert "error" in top_kernels(str(p), 5, tool="ncu")
+
+
+def test_ncu_report_takes_either_extension(tmp_path: Path) -> None:
+    rep = str(tmp_path / "ncu-20261125-101500")
+    assert _ncu_report(rep) is None
+    (tmp_path / "ncu-20261125-101500.ncu-repz").write_bytes(b"")
+    assert _ncu_report(rep) == rep + ".ncu-repz"
+    (tmp_path / "ncu-20261125-101500.ncu-rep").write_bytes(b"")
+    assert _ncu_report(rep) == rep + ".ncu-rep"
 
 
 def test_ncu_real_report_if_present() -> None:

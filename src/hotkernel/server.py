@@ -403,6 +403,15 @@ def torch_trace(script: str, top: int = 15, args: list[str] | None = None,
     return {"error": "no profiler output found", "stdout_tail": r["stdout"][-2000:]}
 
 
+def _ncu_report(rep: str) -> str | None:
+    """The report `ncu -o <rep>` wrote: `<rep>.ncu-rep`, or `<rep>.ncu-repz` (the extension
+    Nsight Compute 2026.3 uses). None when neither exists."""
+    for ext in (".ncu-rep", ".ncu-repz"):
+        if Path(rep + ext).exists():
+            return rep + ext
+    return None
+
+
 @mcp.tool()
 def profile(cmd: list[str], tool: str = "nsys", out_dir: str = "results/profiles",
             cwd: str | None = None, timeout: int = _DEFAULT_TIMEOUT,
@@ -482,17 +491,18 @@ def profile(cmd: list[str], tool: str = "nsys", out_dir: str = "results/profiles
                 "fallback": "profile(tool='nsys') and torch_trace work without this permission.",
                 "detail": r,
             }
-        if r["returncode"] != 0 or not Path(rep + ".ncu-rep").exists():
+        report = _ncu_report(rep)
+        if r["returncode"] != 0 or report is None:
             return {"error": "ncu failed", "detail": r}
         # --log-file makes ncu write the CSV itself; a details page is one row per metric per
         # launch (hundreds of KB for a few launches) and would not survive the stdout tail.
         csv_path = rep + ".details.csv"
-        imp = _run([exe, "--import", rep + ".ncu-rep", "--csv", "--page", "details",
+        imp = _run([exe, "--import", report, "--csv", "--page", "details",
                     "--log-file", csv_path], cwd=cwd, timeout=timeout)
         if "error" in imp or imp["returncode"] != 0 or not Path(csv_path).exists():
-            return {"error": "ncu --import failed", "detail": imp, "report": rep + ".ncu-rep"}
+            return {"error": "ncu --import failed", "detail": imp, "report": report}
         parsed = top_kernels(csv_path, 10, tool="ncu")
-        return {"tool": "ncu", "report": rep + ".ncu-rep", "details_csv": csv_path,
+        return {"tool": "ncu", "report": report, "details_csv": csv_path,
                 "top": parsed.get("kernels"), "parse_error": parsed.get("error"),
                 "note": "the target ran with HOTKERNEL_NO_FLUSH=1 and ncu replays each kernel "
                         "with its own cache control, so duration_us here is not comparable with "
